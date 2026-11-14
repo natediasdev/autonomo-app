@@ -706,3 +706,69 @@ export function buildWhatsAppConfirmUrl(client, visitDate) {
   if (!phone) return null
   return `https://wa.me/55${phone}?text=${encodeURIComponent(msg)}`
 }
+
+// ─── Backup / Restore ─────────────────────────────────────────────────────────
+//
+// Exports every app key from localStorage into a single JSON document.
+// Restore REPLACES current data (callers must confirm with the user first).
+// The theme preference is intentionally not part of the backup.
+
+const BACKUP_VERSION = 1
+const BACKUP_KEYS = {
+  clients:     CLIENTS_KEY,
+  completions: COMPLETIONS_KEY,
+  payments:    PAYMENTS_KEY,
+  reschedules: RESCHEDULES_KEY,
+  notes:       NOTES_KEY,
+  occasions:   OCCASIONS_KEY,
+}
+
+export function buildBackup() {
+  const data = {}
+  Object.entries(BACKUP_KEYS).forEach(([name, key]) => {
+    data[name] = load(key, name === 'reschedules' || name === 'notes' ? {} : [])
+  })
+  return {
+    app: 'autonomo-app',
+    version: BACKUP_VERSION,
+    exportedAt: new Date().toISOString(),
+    data,
+  }
+}
+
+export function getBackupFileName() {
+  return `autonomo-backup-${format(new Date(), 'yyyy-MM-dd')}.json`
+}
+
+// Validates and returns a summary { clients, payments, occasions } or throws.
+export function parseBackup(text) {
+  let parsed
+  try { parsed = JSON.parse(text) }
+  catch { throw new Error('Arquivo inválido: não é um JSON.') }
+
+  if (!parsed || parsed.app !== 'autonomo-app' || !parsed.data)
+    throw new Error('Este arquivo não é um backup do AutônomoApp.')
+  if (parsed.version > BACKUP_VERSION)
+    throw new Error('Backup de uma versão mais nova do app.')
+
+  const d = parsed.data
+  if (!Array.isArray(d.clients) || !Array.isArray(d.payments))
+    throw new Error('Backup corrompido: clientes ou pagamentos ausentes.')
+
+  return parsed
+}
+
+export function restoreBackup(parsed) {
+  const d = parsed.data
+  localStorage.setItem(CLIENTS_KEY,     JSON.stringify(d.clients     || []))
+  localStorage.setItem(PAYMENTS_KEY,    JSON.stringify(d.payments    || []))
+  localStorage.setItem(COMPLETIONS_KEY, JSON.stringify(d.completions || []))
+  localStorage.setItem(OCCASIONS_KEY,   JSON.stringify(d.occasions   || []))
+  localStorage.setItem(RESCHEDULES_KEY, JSON.stringify(d.reschedules || {}))
+  localStorage.setItem(NOTES_KEY,       JSON.stringify(d.notes       || {}))
+  return {
+    clients:   (d.clients   || []).length,
+    payments:  (d.payments  || []).length,
+    occasions: (d.occasions || []).length,
+  }
+}

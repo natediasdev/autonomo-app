@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
-import { Plus, ChevronRight, Trash2, Phone, AlertCircle, PauseCircle } from 'lucide-react'
+import { Plus, ChevronRight, Trash2, Phone, AlertCircle, PauseCircle, DatabaseBackup } from 'lucide-react'
 import {
   getClients, deleteClient, SERVICE_TYPES,
   getNextVisit, formatShortDate, getClientBalance,
@@ -9,11 +9,13 @@ import {
   getOccasionsForClient,
 } from '../utils/data.js'
 import { SkeletonCard } from '../components/Skeleton.jsx'
+import BackupSheet from '../components/BackupSheet.jsx'
 
 export default function Clientes() {
   const navigate = useNavigate()
   const [clients, setClients] = useState(getClients)
   const [confirmDel, setConfirmDel] = useState(null)
+  const [showBackup, setShowBackup] = useState(false)
 
   const handleDelete = (id) => {
     deleteClient(id)
@@ -28,9 +30,14 @@ export default function Clientes() {
           <h1 style={S.title}>Clientes</h1>
           <p style={S.subtitle}>{clients.length} cadastrado{clients.length !== 1 ? 's' : ''}</p>
         </div>
-        <motion.button style={S.addBtn} onClick={() => navigate('/clientes/novo')} whileTap={{ scale: 0.9 }}>
-          <Plus size={20} strokeWidth={2.5} />
-        </motion.button>
+        <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
+          <motion.button style={S.backupBtn} onClick={() => setShowBackup(true)} whileTap={{ scale: 0.9 }} title="Backup dos dados">
+            <DatabaseBackup size={18} />
+          </motion.button>
+          <motion.button style={S.addBtn} onClick={() => navigate('/clientes/novo')} whileTap={{ scale: 0.9 }}>
+            <Plus size={20} strokeWidth={2.5} />
+          </motion.button>
+        </div>
       </div>
 
       <div style={S.content}>
@@ -60,6 +67,13 @@ export default function Clientes() {
       </div>
 
       <AnimatePresence>
+        {showBackup && (
+          <BackupSheet
+            key="backup"
+            onClose={() => setShowBackup(false)}
+            onRestored={() => setClients(getClients())}
+          />
+        )}
         {confirmDel && (
           <>
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} style={S.overlay} onClick={() => setConfirmDel(null)} />
@@ -192,7 +206,8 @@ const S = {
   header:       { padding: '16px 20px 0', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' },
   title:        { fontFamily: 'var(--font-display)', fontSize: 32, fontWeight: 800, letterSpacing: '-0.03em', lineHeight: 1, color: 'var(--text)' },
   subtitle:     { fontSize: 13, color: 'var(--text-2)', marginTop: 4, fontWeight: 300 },
-  addBtn:       { width: 44, height: 44, borderRadius: 'var(--r-md)', background: 'var(--accent)', color: 'var(--bg)', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', border: 'none', marginTop: 4, flexShrink: 0 },
+  addBtn:       { width: 44, height: 44, borderRadius: 'var(--r-md)', background: 'var(--accent)', color: 'var(--bg)', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', border: 'none', flexShrink: 0 },
+  backupBtn:    { width: 44, height: 44, borderRadius: 'var(--r-md)', background: 'var(--bg-3)', border: '1px solid var(--border)', color: 'var(--text-2)', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', flexShrink: 0 },
   content:      { padding: '20px' },
   card:         { background: 'var(--bg-2)', border: '1px solid', borderRadius: 'var(--r-md)', display: 'flex', overflow: 'hidden', transition: 'border-color 200ms, opacity 200ms' },
   cardLeft:     { flex: 1, padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 5, cursor: 'pointer' },

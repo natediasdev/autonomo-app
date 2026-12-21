@@ -4,7 +4,7 @@ import { ChevronLeft } from 'lucide-react'
 import { SERVICE_TYPES, WEEKDAYS } from '../utils/data.js'
 import { format } from 'date-fns'
 
-export default function ClientForm({ initialData = {}, onSubmit, title, submitLabel }) {
+export default function ClientForm({ initialData = {}, onSubmit, title, submitLabel, contractLocked = false, contractWarning = false }) {
   const navigate = useNavigate()
   const today    = format(new Date(), 'yyyy-MM-dd')
 
@@ -21,6 +21,7 @@ export default function ClientForm({ initialData = {}, onSubmit, title, submitLa
   const set = (field) => (e) => setForm(f => ({ ...f, [field]: e.target.value }))
 
   const isOcasional = form.service === 'ocasional'
+  const isEditing   = Boolean(initialData.id)
 
   const validate = () => {
     const e = {}
@@ -52,6 +53,27 @@ export default function ClientForm({ initialData = {}, onSubmit, title, submitLa
       </div>
 
       <div style={styles.form}>
+        {contractLocked && (
+          <div style={styles.lockBanner}>
+            <span style={styles.lockDot}>●</span>
+            <p style={styles.infoText}>
+              Frequência, dia da semana e data de início estão travados porque já
+              existe histórico deste cliente — mudar esses campos regeneraria a
+              agenda e reescreveria as cobranças passadas. Nome, telefone e
+              mensalidade continuam editáveis.
+            </p>
+          </div>
+        )}
+        {!contractLocked && contractWarning && (
+          <div style={styles.lockBanner}>
+            <span style={styles.lockDot}>●</span>
+            <p style={styles.infoText}>
+              Atenção: alterar frequência, dia da semana ou data de início
+              regenera todas as visitas e cobranças desde o início do contrato.
+            </p>
+          </div>
+        )}
+
         {/* Name */}
         <Field label="Nome do cliente" error={errors.name}>
           <input
@@ -80,11 +102,14 @@ export default function ClientForm({ initialData = {}, onSubmit, title, submitLa
             {Object.entries(SERVICE_TYPES).map(([key, def]) => (
               <button
                 key={key}
+                disabled={contractLocked}
                 onClick={() => setForm(f => ({ ...f, service: key }))}
                 style={{
                   ...styles.serviceOption,
                   borderColor: form.service === key ? def.color : 'var(--border)',
                   background:  form.service === key ? `${def.color}15` : 'var(--bg-3)',
+                  opacity:     contractLocked && form.service !== key ? 0.45 : 1,
+                  cursor:      contractLocked ? 'not-allowed' : 'pointer',
                 }}
               >
                 <span style={{ ...styles.dot, background: def.color }} />
@@ -111,6 +136,12 @@ export default function ClientForm({ initialData = {}, onSubmit, title, submitLa
               inputMode="decimal"
               min="0"
             />
+            {isEditing && (
+              <p style={styles.weekdayHint}>
+                Se mudar o valor, ele vale a partir do próximo ciclo.
+                Ciclos já iniciados mantêm o valor anterior.
+              </p>
+            )}
           </Field>
         )}
 
@@ -130,6 +161,7 @@ export default function ClientForm({ initialData = {}, onSubmit, title, submitLa
           <Field label="Dia preferido da semana">
             <div style={styles.weekdayGrid}>
               <button
+                disabled={contractLocked}
                 onClick={() => setForm(f => ({ ...f, preferredWeekday: '' }))}
                 style={{
                   ...styles.dayBtn,
@@ -146,6 +178,7 @@ export default function ClientForm({ initialData = {}, onSubmit, title, submitLa
                 return (
                   <button
                     key={value}
+                    disabled={contractLocked}
                     onClick={() => setForm(f => ({ ...f, preferredWeekday: String(value) }))}
                     style={{
                       ...styles.dayBtn,
@@ -174,10 +207,11 @@ export default function ClientForm({ initialData = {}, onSubmit, title, submitLa
         {!isOcasional && (
           <Field label="Data de início" error={errors.startDate}>
             <input
-              style={{ ...styles.input, borderColor: errors.startDate ? 'var(--danger)' : 'var(--border)' }}
+              style={{ ...styles.input, borderColor: errors.startDate ? 'var(--danger)' : 'var(--border)', opacity: contractLocked ? 0.55 : 1 }}
               value={form.startDate}
               onChange={set('startDate')}
               type="date"
+              disabled={contractLocked}
             />
           </Field>
         )}
@@ -251,6 +285,13 @@ const styles = {
     border: '1px solid rgba(167,139,250,0.25)',
   },
   infoDot:  { color: '#A78BFA', fontSize: 16, lineHeight: 1.4, flexShrink: 0 },
+  lockBanner: {
+    display: 'flex', alignItems: 'flex-start', gap: 10,
+    padding: '14px 16px', borderRadius: 'var(--r-md)',
+    background: 'rgba(255,179,71,0.10)',
+    border: '1px solid rgba(255,179,71,0.30)',
+  },
+  lockDot:  { color: '#FFB347', fontSize: 16, lineHeight: 1.4, flexShrink: 0 },
   infoText: { fontSize: 13, color: 'var(--text-2)', lineHeight: 1.6 },
   weekdayGrid: {
     display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8,

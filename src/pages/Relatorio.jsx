@@ -51,11 +51,11 @@ export default function Relatorio() {
       ``,
       `── Por cliente ──`,
       ...report.clientDetails.map(c =>
-        `${c.name} (${SERVICE_TYPES[c.service]?.label}) — ${c.visits}/${c.totalVisits} visitas · ${formatCurrency(c.received)}${c.overdue ? ` · deve ${formatCurrency(c.balance)}` : ''}`
+        `${c.name} (${SERVICE_TYPES[c.service]?.label}) — ${c.visits}/${c.totalVisits} visitas · ${formatCurrency(c.received)}${c.overdue ? ` · deve hoje ${formatCurrency(c.balance)}` : ''}`
       ),
       ``,
       ...(report.overdueClients.length > 0
-        ? [`🔴 Inadimplentes:`, ...report.overdueClients.map(c => `  ${c.name}: ${formatCurrency(c.balance)}`)]
+        ? [`🔴 Inadimplentes (saldo atual):`, ...report.overdueClients.map(c => `  ${c.name}: ${formatCurrency(c.balance)}`)]
         : ['✅ Todos em dia']),
     ].join('\n')
 
@@ -106,7 +106,7 @@ export default function Relatorio() {
         {/* Overdue */}
         {report.overdueClients.length > 0 && (
           <motion.div variants={item} style={S.overdueCard}>
-            <p style={S.overdueTitle}>⚠ {report.overdueClients.length} cliente{report.overdueClients.length > 1 ? 's' : ''} com pendência</p>
+            <p style={S.overdueTitle}>⚠ {report.overdueClients.length} cliente{report.overdueClients.length > 1 ? 's' : ''} com pendência atual</p>
             {report.overdueClients.map(c => (
               <div key={c.name} style={{ display: 'flex', justifyContent: 'space-between', marginTop: 6 }}>
                 <span style={{ fontSize: 13, color: 'var(--text-2)' }}>{c.name}</span>
@@ -141,7 +141,7 @@ function ClientRow({ client, delay }) {
         <span style={{ ...S.clientDot, background: def?.color }} />
         <div>
           <p style={S.clientName}>{client.name}</p>
-          <p style={S.clientMeta}>{client.visits}/{client.totalVisits} visitas · {client.overdue ? `deve ${formatCurrency(client.balance)}` : 'em dia'}</p>
+          <p style={S.clientMeta}>{client.visits}/{client.totalVisits} visitas · {client.overdue ? `deve hoje ${formatCurrency(client.balance)}` : 'em dia'}</p>
         </div>
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>

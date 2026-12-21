@@ -202,7 +202,7 @@ export default function Financeiro() {
                 {(() => {
                   let remaining = paid
                   return cycles.map((c, i) => {
-                    const fee = client.monthlyFee || 0
+                    const fee = c.fee || 0
                     const cyclePaid = remaining >= fee - 0.005
                     remaining = Math.max(0, remaining - fee)
                     const startLabel = format(parseISO(c.firstVisit), 'd/MM', { locale: ptBR })

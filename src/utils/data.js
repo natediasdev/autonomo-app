@@ -1,5 +1,5 @@
 import {
-  addWeeks, subWeeks, startOfWeek, endOfWeek, isWithinInterval,
+  addDays, addWeeks, subDays, subWeeks, startOfWeek, endOfWeek, isWithinInterval,
   format, parseISO, isBefore, setDay,
   startOfMonth, endOfMonth,
 } from 'date-fns'
@@ -52,7 +52,7 @@ export const SERVICE_TYPES = {
     label: 'Mensal',
     color: '#4ECDC4',
     intervalWeeks: 4,
-    description: '1 limpeza por mês',
+    description: '1 limpeza a cada 4 semanas',
   },
   quinzenal: {
     label: 'Quinzenal',
@@ -90,17 +90,22 @@ function buildAnchor(client) {
   return anchor
 }
 
-// Returns canonical original dates for recurring clients.
-// For ocasional clients always returns [].
-export function getAllVisitDates(client) {
+// A pause period is { from: 'yyyy-MM-dd', to: 'yyyy-MM-dd' | null }.
+// `from` is the first paused day and `to` is the LAST paused day.
+// An open pause (to: null) excludes every visit from `from` onwards, so a
+// paused client stops accumulating cycles/charges until resumed.
+function isPausedOn(client, dateStr) {
+  return (client.pauses || []).some(p =>
+    dateStr >= p.from && (!p.to || dateStr <= p.to)
+  )
+}
+
+function generateVisitDates(client, horizon) {
   if (client.service === 'ocasional') return []
   const def = SERVICE_TYPES[client.service]
   if (!def || !def.intervalWeeks) return []
 
   const anchor  = buildAnchor(client)
-  // Respect pause: only generate visits outside paused periods
-  const pauses  = client.pauses || []   // [{ from: 'yyyy-MM-dd', to: 'yyyy-MM-dd' }]
-  const horizon = addWeeks(new Date(), 156)
   const results = []
   let cursor = new Date(anchor)
   let safety = 0
@@ -108,33 +113,20 @@ export function getAllVisitDates(client) {
   while (isBefore(cursor, horizon) && safety < 2000) {
     safety++
     const dateStr = format(cursor, 'yyyy-MM-dd')
-    const paused  = pauses.some(p => dateStr >= p.from && dateStr <= p.to)
-    if (!paused) results.push(dateStr)
+    if (!isPausedOn(client, dateStr)) results.push(dateStr)
     cursor = addWeeks(cursor, def.intervalWeeks)
   }
   return results
 }
 
+// Returns canonical original dates for recurring clients.
+// For ocasional clients always returns [].
+export function getAllVisitDates(client) {
+  return generateVisitDates(client, addWeeks(new Date(), 156))
+}
+
 export function getVisitDates(client, weeksAhead = 12) {
-  if (client.service === 'ocasional') return []
-  const def = SERVICE_TYPES[client.service]
-  if (!def || !def.intervalWeeks) return []
-
-  const anchor  = buildAnchor(client)
-  const pauses  = client.pauses || []
-  const horizon = addWeeks(new Date(), weeksAhead)
-  const results = []
-  let cursor = new Date(anchor)
-  let safety = 0
-
-  while (isBefore(cursor, horizon) && safety < 2000) {
-    safety++
-    const dateStr = format(cursor, 'yyyy-MM-dd')
-    const paused  = pauses.some(p => dateStr >= p.from && dateStr <= p.to)
-    if (!paused) results.push(dateStr)
-    cursor = addWeeks(cursor, def.intervalWeeks)
-  }
-  return results
+  return generateVisitDates(client, addWeeks(new Date(), weeksAhead))
 }
 
 // ─── Effective date resolution ────────────────────────────────────────────────
@@ -202,10 +194,13 @@ export function undoCascadeSkip(clientId, originalDate) {
 
 // ─── Pause / Resume (recurring clients only) ─────────────────────────────────
 //
-// A pause period = { from: 'yyyy-MM-dd', to: 'yyyy-MM-dd' }.
-// Visits whose original date falls within a pause are excluded from the series.
-// No charges accumulate during a pause.
-// Resuming simply closes the latest open pause (to = today).
+// Pausing opens a period { from: today, to: null }: visits from today onwards
+// are excluded from the series, so no new cycles or charges accumulate while
+// paused (debt from before the pause remains, as it should).
+// Resuming closes the period with `to` = the day BEFORE the resume date, so
+// visits are generated again starting on the resume date itself. Keeping `to`
+// as the last paused day also preserves the meaning of pauses recorded by
+// older versions of the app.
 
 export function pauseClient(clientId, fromDate) {
   const clients = getClients()
@@ -220,19 +215,21 @@ export function pauseClient(clientId, fromDate) {
   saveClients(clients)
 }
 
-export function resumeClient(clientId, toDate) {
+export function resumeClient(clientId, resumeDate) {
   const clients = getClients()
   const idx = clients.findIndex(c => c.id === clientId)
   if (idx === -1) return
+  const resume = resumeDate ? parseISO(resumeDate) : new Date()
+  const lastPausedDay = format(subDays(resume, 1), 'yyyy-MM-dd')
   const pauses = (clients[idx].pauses || []).map(p =>
-    !p.to ? { ...p, to: toDate || format(new Date(), 'yyyy-MM-dd') } : p
+    !p.to ? { ...p, to: lastPausedDay } : p
   )
   clients[idx] = { ...clients[idx], pauses }
   saveClients(clients)
 }
 
 export function isClientPaused(client) {
-  return (client.pauses || []).some(p => !p.to)
+  return (client?.pauses || []).some(p => !p.to)
 }
 
 // ─── Occasional visits ────────────────────────────────────────────────────────
@@ -280,6 +277,7 @@ export function toggleOccasionDone(id) {
 export function getWeekAppointments(weekOffset = 0) {
   const clients     = getClients()
   const completions = getCompletions()
+  const reschedules = getReschedules()
   const occasions   = getOccasions()
   const now         = new Date()
   const weekStart   = startOfWeek(addWeeks(now, weekOffset), { weekStartsOn: 1 })
@@ -315,9 +313,9 @@ export function getWeekAppointments(weekOffset = 0) {
       return
     }
 
-    // ── Recurring: skip paused clients ──
-    if (isClientPaused(client)) return
-
+    // ── Recurring ──
+    // Paused periods are already excluded by getVisitDates, so visits from
+    // before the pause still show in past weeks and none show while paused.
     const dates = getVisitDates(client, 28)
     dates.forEach((originalDate) => {
       const displayDate = effectiveDate(client.id, originalDate)
@@ -347,6 +345,7 @@ export function getWeekAppointments(weekOffset = 0) {
 
 export function toggleCompletion(id) {
   const completions = getCompletions()
+  const reschedules = getReschedules()
   const idx = completions.indexOf(id)
   if (idx === -1) completions.push(id)
   else completions.splice(idx, 1)
@@ -355,14 +354,63 @@ export function toggleCompletion(id) {
 }
 
 // ─── Client CRUD ──────────────────────────────────────────────────────────────
+// ─── Fee history (price vigency) ─────────────────────────────────────────────
+//
+// A recurring client's price is a history, not a single number:
+//   feeHistory: [{ effectiveFrom: 'yyyy-MM-dd', monthlyFee: number }]
+// Each cycle is charged at the fee in effect on the cycle's first (original)
+// visit date. Editing the fee therefore never reprices cycles that already
+// started — the new value applies from the next cycle onwards.
+// Clients created before feeHistory existed are read as if their current fee
+// had always been in effect since startDate, so nothing changes for them
+// until the fee is edited for the first time.
+
+function normalizeFeeHistory(client) {
+  const entries = (Array.isArray(client.feeHistory) ? client.feeHistory : [])
+    .filter(e => e && typeof e.effectiveFrom === 'string' && Number.isFinite(parseFloat(e.monthlyFee)))
+    .map(e => ({ effectiveFrom: e.effectiveFrom, monthlyFee: parseFloat(e.monthlyFee) }))
+    .sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom))
+  if (entries.length > 0) return entries
+  return [{
+    effectiveFrom: client.startDate || '0000-01-01',
+    monthlyFee: parseFloat(client.monthlyFee) || 0,
+  }]
+}
+
+export function getFeeForDate(client, dateStr) {
+  const history = normalizeFeeHistory(client)
+  let fee = history[0].monthlyFee
+  for (const entry of history) {
+    if (entry.effectiveFrom <= dateStr) fee = entry.monthlyFee
+  }
+  return fee
+}
+
+// True once anything has been recorded against the client. From that point
+// the fields that define the visit series (service, startDate,
+// preferredWeekday) are locked: changing them would regenerate every visit
+// date, orphan completions/reschedules/notes keyed by the original dates and
+// rewrite past charges. Name, phone and fee stay editable.
+export function clientHasHistory(clientId) {
+  const prefix = `${clientId}:`
+  return getPayments().some(p => p.clientId === clientId)
+    || getOccasions().some(o => o.clientId === clientId)
+    || getCompletions().some(k => k.startsWith(prefix))
+    || Object.keys(getReschedules()).some(k => k.startsWith(prefix))
+    || Object.keys(getNotes()).some(k => k.startsWith(prefix))
+}
 
 export function createClient({ name, phone, service, startDate, monthlyFee, preferredWeekday }) {
   const clients = getClients()
   const id = `client_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+  const fee = service !== 'ocasional' ? (parseFloat(monthlyFee) || 0) : 0
   const client = {
     id, name, phone, service,
     startDate:        service !== 'ocasional' ? startDate : null,
-    monthlyFee:       service !== 'ocasional' ? (parseFloat(monthlyFee) || 0) : 0,
+    monthlyFee:       fee,
+    feeHistory:       service !== 'ocasional'
+      ? [{ effectiveFrom: startDate || format(new Date(), 'yyyy-MM-dd'), monthlyFee: fee }]
+      : [],
     preferredWeekday: (service !== 'ocasional' && preferredWeekday != null) ? Number(preferredWeekday) : null,
     pauses:           [],
     createdAt: new Date().toISOString(),
@@ -376,11 +424,55 @@ export function updateClient(id, data) {
   const clients = getClients()
   const idx = clients.findIndex((c) => c.id === id)
   if (idx === -1) return null
-  if (data.monthlyFee !== undefined)
-    data.monthlyFee = parseFloat(data.monthlyFee) || 0
-  if (data.preferredWeekday !== undefined)
-    data.preferredWeekday = data.preferredWeekday != null ? Number(data.preferredWeekday) : null
-  clients[idx] = { ...clients[idx], ...data }
+  const current = clients[idx]
+  const next = { ...data }
+  // Identity and bookkeeping fields are never taken from the caller.
+  delete next.id
+  delete next.createdAt
+  delete next.pauses
+  delete next.feeHistory
+  if (next.monthlyFee !== undefined)
+    next.monthlyFee = parseFloat(next.monthlyFee) || 0
+  if (next.preferredWeekday !== undefined)
+    next.preferredWeekday = next.preferredWeekday != null ? Number(next.preferredWeekday) : null
+
+  // Lock the series-defining fields once history exists (see clientHasHistory).
+  if (clientHasHistory(id)) {
+    // A submitted service change is rejected as a whole, fee included —
+    // otherwise switching to ocasional would zero the fee of a locked client.
+    if (next.service && next.service !== current.service)
+      next.monthlyFee = parseFloat(current.monthlyFee) || 0
+    next.service          = current.service
+    next.startDate        = current.startDate
+    next.preferredWeekday = current.preferredWeekday
+  }
+
+  const today = format(new Date(), 'yyyy-MM-dd')
+  if (next.service === 'ocasional') {
+    next.monthlyFee       = 0
+    next.feeHistory       = []
+    next.startDate        = null
+    next.preferredWeekday = null
+  } else if (next.service && current.service === 'ocasional') {
+    // Entering a recurring plan: the fee history starts with the plan.
+    const fee = next.monthlyFee ?? (parseFloat(current.monthlyFee) || 0)
+    next.monthlyFee = fee
+    next.feeHistory = [{ effectiveFrom: next.startDate || today, monthlyFee: fee }]
+  } else if (current.service !== 'ocasional' && next.monthlyFee !== undefined && next.monthlyFee !== (parseFloat(current.monthlyFee) || 0)) {
+    // Fee change: effective tomorrow, so a cycle that already started (its
+    // first visit is today or earlier) keeps the old price and the next
+    // cycle picks up the new one. A still-pending future change is replaced.
+    const effectiveFrom = format(addDays(new Date(), 1), 'yyyy-MM-dd')
+    const history = normalizeFeeHistory(current)
+      .filter(e => e.effectiveFrom < effectiveFrom)
+    history.push({ effectiveFrom, monthlyFee: next.monthlyFee })
+    next.feeHistory = history
+  } else if (current.service !== 'ocasional' && !Array.isArray(current.feeHistory)) {
+    // Materialize the legacy fee as history on the first edit of any kind.
+    next.feeHistory = normalizeFeeHistory(current)
+  }
+
+  clients[idx] = { ...current, ...next }
   saveClients(clients)
   return clients[idx]
 }
@@ -427,23 +519,30 @@ export function deletePayment(id) {
 
 const CYCLE_SIZES = { semanal: 4, quinzenal: 2, mensal: 1 }
 
-export function getClientCycles(client) {
+// By default only cycles that have already started are returned (that is
+// what balance/charging uses). Pass includeFutureThrough ('yyyy-MM-dd') to
+// also get cycles starting up to that date — monthly forecasting needs the
+// cycles of the current month even before they start.
+// Each cycle carries its own fee: the price in effect on its first visit.
+export function getClientCycles(client, { includeFutureThrough = null } = {}) {
   if (client.service === 'ocasional') return []
 
   const N     = CYCLE_SIZES[client.service] || 1
-  const fee   = client.monthlyFee || 0
   const all   = getAllVisitDates(client)
   const today = format(new Date(), 'yyyy-MM-dd')
+  const limit = includeFutureThrough && includeFutureThrough > today
+    ? includeFutureThrough : today
 
+  const reschedules = getReschedules()
   const cycles = []
   for (let i = 0; i < all.length; i += N) {
     const originalVisits  = all.slice(i, i + N)
-    const effectiveVisits = originalVisits.map(v => effectiveDate(client.id, v))
+    const effectiveVisits = originalVisits.map(v => reschedules[`${client.id}:${v}`] || v)
 
     const firstVisit = effectiveVisits[0]
     const lastVisit  = effectiveVisits[effectiveVisits.length - 1]
 
-    if (firstVisit > today) break
+    if (firstVisit > limit) continue
 
     const isActive  = firstVisit <= today && lastVisit >= today
     const isOverdue = lastVisit < today
@@ -455,7 +554,7 @@ export function getClientCycles(client) {
       firstVisit,
       lastVisit,
       dueDate: parseISO(lastVisit),
-      fee,
+      fee: getFeeForDate(client, originalVisits[0]),
       isActive,
       isOverdue,
     })
@@ -482,6 +581,7 @@ export function getCurrentCycleInfo(client) {
   const all         = getAllVisitDates(client)
   const today       = format(new Date(), 'yyyy-MM-dd')
   const completions = getCompletions()
+  const reschedules = getReschedules()
 
   let lastIdx = 0
   for (let i = 0; i < all.length; i += N) {
@@ -527,9 +627,8 @@ export function getClientBalance(client) {
     return { charged, paid, balance, overdue, activeCycles: 0, completedCycles: 0, totalCycles: 0, isOcasional: true }
   }
 
-  const fee    = client.monthlyFee || 0
   const cycles = getClientCycles(client)
-  const charged = cycles.length * fee
+  const charged = cycles.reduce((sum, c) => sum + c.fee, 0)
   const balance = charged - paid
   const overdue = cycles.length > 0 && balance > 0.005
 
@@ -541,30 +640,42 @@ export function getClientBalance(client) {
   }
 }
 
+// ─── Monthly competence (single definition for every screen) ─────────────────
+//
+// "Expected in month M" is the sum of the fees of the cycles that CLOSE in M
+// (last visit of the cycle falls in M), at each cycle's own historical fee.
+// Agenda and Relatório both use this, so they always agree. Because a cycle
+// is 4 weeks (not a calendar month), a given month can legitimately close
+// zero or two cycles for a client — that is the billing reality, shown as-is.
+// Ocasional clients: sum of the fees of the occasions scheduled in M.
+// Paused clients contribute nothing for months after the pause starts,
+// because their future visits (and therefore cycles) do not exist.
+
+export function getClientExpectedForMonth(client, year, month) {
+  const mStartStr = format(new Date(year, month, 1), 'yyyy-MM-dd')
+  const mEndStr   = format(new Date(year, month + 1, 0), 'yyyy-MM-dd')
+
+  if (client.service === 'ocasional') {
+    return getOccasionsForClient(client.id)
+      .filter(o => o.date >= mStartStr && o.date <= mEndStr)
+      .reduce((sum, o) => sum + (o.fee || 0), 0)
+  }
+
+  return getClientCycles(client, { includeFutureThrough: mEndStr })
+    .filter(c => c.lastVisit >= mStartStr && c.lastVisit <= mEndStr)
+    .reduce((sum, c) => sum + c.fee, 0)
+}
+
 export function getFinancialSummary() {
   const clients   = getClients()
   const now       = new Date()
   const mStart    = startOfMonth(now)
   const mEnd      = endOfMonth(now)
-  const mStartStr = format(mStart, 'yyyy-MM-dd')
-  const mEndStr   = format(mEnd,   'yyyy-MM-dd')
 
   let totalExpectedMonth = 0, totalReceivedMonth = 0, totalDebt = 0, overdueCount = 0
 
   clients.forEach((client) => {
-    if (client.service === 'ocasional') {
-      // Ocasional: expected this month = sum of occasion fees in this month
-      const occ = getOccasionsForClient(client.id)
-      const occThisMonth = occ.filter(o => o.date >= mStartStr && o.date <= mEndStr)
-      totalExpectedMonth += occThisMonth.reduce((s, o) => s + (o.fee || 0), 0)
-    } else {
-      const fee    = client.monthlyFee || 0
-      const cycles = getClientCycles(client)
-      const cyclesThisMonth = cycles.filter(
-        c => c.firstVisit >= mStartStr && c.firstVisit <= mEndStr
-      )
-      totalExpectedMonth += cyclesThisMonth.length * fee
-    }
+    totalExpectedMonth += getClientExpectedForMonth(client, now.getFullYear(), now.getMonth())
 
     const payments = getPaymentsForClient(client.id)
     totalReceivedMonth += payments
@@ -630,18 +741,20 @@ export function saveVisitNote(clientId, originalDate, text) {
 // ─── Monthly Report ───────────────────────────────────────────────────────────
 
 export function getMonthlyReport(year, month) {
-  const clients  = getClients()
-  const payments = getPayments()
-  const mStart   = new Date(year, month, 1)
-  const mEnd     = new Date(year, month + 1, 0, 23, 59, 59)
-  const mStartStr = format(mStart, 'yyyy-MM-dd')
-  const mEndStr   = format(mEnd,   'yyyy-MM-dd')
+  const clients     = getClients()
+  const payments    = getPayments()
+  const completions = getCompletions()
+  const reschedules = getReschedules()
+  const mStart      = new Date(year, month, 1)
+  const mEnd        = new Date(year, month + 1, 0, 23, 59, 59)
+  const mStartStr   = format(mStart, 'yyyy-MM-dd')
+  const mEndStr     = format(mEnd,   'yyyy-MM-dd')
 
   let totalExpected  = 0
   let totalReceived  = 0
   let totalVisits    = 0
-  let overdueClients = []
-  const clientDetails = []
+  const overdueClients = []
+  const clientDetails  = []
 
   clients.forEach((client) => {
     const monthPayments = payments.filter(p => {
@@ -652,34 +765,35 @@ export function getMonthlyReport(year, month) {
     const received = monthPayments.reduce((s, p) => s + p.amount, 0)
     totalReceived += received
 
-    let fee = 0
+    // Same competence definition as the Agenda summary.
+    const fee = getClientExpectedForMonth(client, year, month)
+    totalExpected += fee
+
     let visitsCount = 0
     let totalVisitsCount = 0
-
     if (client.service === 'ocasional') {
-      const occ = getOccasionsForClient(client.id)
-      const occMonth = occ.filter(o => o.date >= mStartStr && o.date <= mEndStr)
-      fee = occMonth.reduce((s, o) => s + (o.fee || 0), 0)
+      const occMonth = getOccasionsForClient(client.id)
+        .filter(o => o.date >= mStartStr && o.date <= mEndStr)
       totalVisitsCount = occMonth.length
       visitsCount      = occMonth.filter(o => o.done).length
     } else {
-      fee = client.monthlyFee || 0
-      const completions = getCompletions()
-      const visitDates  = getVisitDates(client, 28)
-      const monthVisits = visitDates.filter(orig => {
-        const eff = effectiveDate(client.id, orig)
-        try { const d = parseISO(eff); return d >= mStart && d <= mEnd }
-        catch { return false }
+      const monthVisits = getAllVisitDates(client).filter(orig => {
+        const eff = reschedules[`${client.id}:${orig}`] || orig
+        return eff >= mStartStr && eff <= mEndStr
       })
       totalVisitsCount = monthVisits.length
       visitsCount      = monthVisits.filter(o => completions.includes(`${client.id}:${o}`)).length
     }
+    totalVisits += visitsCount
 
-    totalExpected += fee
-    totalVisits   += visitsCount
-
+    // Balance/overdue are always the CURRENT balance, whatever month is
+    // being viewed; the UI labels them as such.
     const { balance, overdue } = getClientBalance(client)
     if (overdue) overdueClients.push({ name: client.name, balance })
+
+    // Clients with no activity in the month (not yet registered, paused the
+    // whole month, ...) do not belong in that month's report.
+    if (fee === 0 && received === 0 && totalVisitsCount === 0) return
 
     clientDetails.push({
       id:          client.id,
